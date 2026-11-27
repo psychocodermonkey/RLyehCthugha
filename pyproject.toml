@@ -1,0 +1,13 @@
+[project]
+name = "rlyehcthugha"
+version = "0.1.0"
+description = "Automated Butane-to-Ignition conversion and publishing service"
+readme = "README.md"
+authors = [
+    { name = "A.D.", email = "andrew.dixon@rlyeh.dev" }
+]
+requires-python = ">=3.13"
+dependencies = []
+
+[tool.uv]
+package = false
