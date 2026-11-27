@@ -41,6 +41,14 @@ class Service:
   SHUTDOWN_TIMEOUT = 5.0
 
 
+class Http:
+  """Constants for HTTP service configuration."""
+
+  BIND_ADDRESS = '0.0.0.0'
+  PORT = 8080
+  DIRECTORY = '/output'
+
+
 def main() -> ExitCode:
   """
   # Main
@@ -52,6 +60,7 @@ def main() -> ExitCode:
   LOGGER.info('Starting RLyehCthugha...')
 
   sambaProcess: subprocess.Popen[bytes] | None = None
+  httpProcess: subprocess.Popen[bytes] | None = None
   exitCode = ExitCode.SUCCESS
 
   try:
@@ -60,6 +69,12 @@ def main() -> ExitCode:
 
     if sambaProcess is None:
       return ExitCode.SAMBA_STARTUP
+
+    # Start HTTP service
+    httpProcess = startHttp()
+
+    if httpProcess is None:
+      return ExitCode.HTTP_STARTUP
 
     # Monitor service health and wait for application shutdown.
     # KNOWN RISK: If a signal arrives while wait() holds the event's internal
@@ -74,6 +89,13 @@ def main() -> ExitCode:
         exitCode = ExitCode.SAMBA_TERMINATED
         break
 
+      returnCode = httpProcess.poll()
+
+      if returnCode is not None:
+        LOGGER.error('HTTP server terminated unexpectedly (exit code: %d).', returnCode)
+        exitCode = ExitCode.HTTP_TERMINATED
+        break
+
   except Exception:
     LOGGER.exception('Unhandled application failure.')
     exitCode = ExitCode.FAILURE
@@ -82,11 +104,23 @@ def main() -> ExitCode:
     # Perform application cleanup.
     LOGGER.info('Shutting down RLyehCthugha...')
 
+    if httpProcess is not None:
+      try:
+        stopHttp(httpProcess)
+
+      except Exception:
+        LOGGER.exception('Failed to stop HTTP server.')
+
+        if exitCode == ExitCode.SUCCESS:
+          exitCode = ExitCode.FAILURE
+
     if sambaProcess is not None:
       try:
         stopSamba(sambaProcess)
+
       except Exception:
         LOGGER.exception('Failed to stop Samba.')
+
         if exitCode == ExitCode.SUCCESS:
           exitCode = ExitCode.FAILURE
 
@@ -146,6 +180,71 @@ def stopSamba(sambaProcess: subprocess.Popen[bytes]) -> None:
     sambaProcess.wait()
 
   LOGGER.info('Samba stopped.')
+
+
+def startHttp() -> subprocess.Popen[bytes] | None:
+  """
+  # Start HTTP
+
+  Launch the HTTP server as a foreground child process
+  managed by the application.
+  """
+
+  LOGGER.info('Starting HTTP server...')
+
+  try:
+    httpProcess = subprocess.Popen(
+      [
+        'python3',
+        '-m',
+        'http.server',
+        str(Http.PORT),
+        '--bind',
+        Http.BIND_ADDRESS,
+        '--directory',
+        Http.DIRECTORY,
+      ]
+    )
+
+  except OSError:
+    LOGGER.exception('Failed to start HTTP server.')
+    return None
+
+  LOGGER.info('HTTP server process launched (PID: %d).', httpProcess.pid)
+
+  return httpProcess
+
+
+def stopHttp(httpProcess: subprocess.Popen[bytes]) -> None:
+  """
+  # Stop HTTP
+
+  Terminate and reap the HTTP server child process.
+
+  ## Properties
+
+  | Property    | Type                    | Description                |
+  |:------------|:------------------------|:---------------------------|
+  | httpProcess | subprocess.Popen[bytes] | HTTP server child process. |
+
+  """
+
+  if httpProcess.poll() is not None:
+    return
+
+  LOGGER.info('Stopping HTTP server...')
+
+  httpProcess.terminate()
+
+  try:
+    httpProcess.wait(timeout=Service.SHUTDOWN_TIMEOUT)
+
+  except subprocess.TimeoutExpired:
+    LOGGER.warning('HTTP server shutdown timed out. Forcing termination.')
+    httpProcess.kill()
+    httpProcess.wait()
+
+  LOGGER.info('HTTP server stopped.')
 
 
 def onExit(signalNumber: int, frame: FrameType | None) -> None:
