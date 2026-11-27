@@ -12,6 +12,7 @@ import logging
 import signal
 import subprocess
 from enum import IntEnum
+from pathlib import Path
 from types import FrameType
 from threading import Event
 
@@ -47,6 +48,21 @@ class Http:
   BIND_ADDRESS = '0.0.0.0'
   PORT = 8080
   DIRECTORY = '/output'
+
+
+class Worker:
+  """Constants for conversion worker configuration."""
+
+  UPLOAD_DIRECTORY = '/upload'
+  OUTPUT_DIRECTORY = '/output'
+  SOURCE_EXTENSION = '.bu'
+  OUTPUT_EXTENSION = '.ign'
+  PASS_EXTENSION = '.PASS'
+  FAIL_EXTENSION = '.FAILED'
+  SCAN_INTERVAL = 15.0
+  STABILITY_INTERVAL = 2.0
+  STABILITY_READINGS = 3
+  MAX_ATTEMPTS = 2
 
 
 def main() -> ExitCode:
@@ -180,6 +196,71 @@ def stopSamba(sambaProcess: subprocess.Popen[bytes]) -> None:
     sambaProcess.wait()
 
   LOGGER.info('Samba stopped.')
+
+
+def discoverFiles() -> list[Path]:
+  """
+  # Discover Files
+
+  Identify incoming Butane configuration files in the
+  upload directory.
+  """
+
+  uploadDirectory = Path(Worker.UPLOAD_DIRECTORY)
+
+  return sorted(
+    filePath
+    for filePath in uploadDirectory.iterdir()
+    if filePath.suffix == Worker.SOURCE_EXTENSION
+    and not filePath.is_symlink()
+    and filePath.is_file()
+  )
+
+
+def isFileStable(filePath: Path) -> bool:
+  """
+  # File Stability
+
+  Determine whether an incoming file remains unchanged
+  across consecutive filesystem observations.
+
+  ## Properties
+
+  | Property | Type | Description              |
+  |:---------|:-----|:-------------------------|
+  | filePath | Path | Incoming Butane file.    |
+
+  """
+
+  previousState: tuple[int, int] | None = None
+  stableReadings = 0
+
+  while not SHUTDOWN_EVENT.is_set():
+    try:
+      if filePath.is_symlink() or not filePath.is_file():
+        return False
+
+      fileStat = filePath.stat()
+
+    except FileNotFoundError:
+      return False
+
+    currentState = (fileStat.st_size, fileStat.st_mtime_ns)
+
+    if currentState == previousState:
+      stableReadings += 1
+
+    else:
+      previousState = currentState
+      stableReadings = 1
+
+    if stableReadings >= Worker.STABILITY_READINGS:
+      return True
+
+    if SHUTDOWN_EVENT.wait(Worker.STABILITY_INTERVAL):
+      return False
+
+  return False
 
 
 def startHttp() -> subprocess.Popen[bytes] | None:
