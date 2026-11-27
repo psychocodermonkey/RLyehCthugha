@@ -14,6 +14,10 @@ RUN useradd --system --no-create-home --shell /sbin/nologin flambae \
     && install -d -o flambae -g flambae -m 0775 /upload \
     && install -d -o flambae -g flambae -m 0755 /output
 
+# Install and validate Samba configuration
+COPY config/smb.conf /etc/samba/smb.conf
+RUN testparm -s /etc/samba/smb.conf
+
 # Service ports
 EXPOSE 445/tcp
 EXPOSE 8080/tcp
