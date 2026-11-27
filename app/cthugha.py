@@ -263,6 +263,88 @@ def isFileStable(filePath: Path) -> bool:
   return False
 
 
+def translateFile(sourcePath: Path, outputPath: Path) -> bool:
+  """
+  # Translate File
+
+  Translate a Butane configuration into an Ignition
+  configuration using strict validation and formatted output.
+
+  ## Properties
+
+  | Property   | Type | Description                |
+  |:-----------|:-----|:---------------------------|
+  | sourcePath | Path | Source Butane file.        |
+  | outputPath | Path | Destination Ignition file. |
+
+  """
+
+  LOGGER.info('Translating %s...', sourcePath.name)
+
+  with outputPath.open('wb') as outputFile:
+    result = subprocess.run(
+      ['butane', '--strict', '--pretty', str(sourcePath)],
+      stdout=outputFile,
+      stderr=subprocess.PIPE,
+      text=True,
+      check=False,
+    )
+
+  if result.returncode != 0:
+    LOGGER.error(
+      'Butane translation failed for %s (exit code: %d): %s',
+      sourcePath.name,
+      result.returncode,
+      result.stderr.strip(),
+    )
+
+    return False
+
+  LOGGER.info('Translation completed for %s.', sourcePath.name)
+
+  return True
+
+
+def validateFile(outputPath: Path) -> bool:
+  """
+  # Validate File
+
+  Independently validate a generated Ignition configuration
+  using ignition-validate.
+
+  ## Properties
+
+  | Property   | Type | Description                 |
+  |:-----------|:-----|:----------------------------|
+  | outputPath | Path | Generated Ignition file.    |
+
+  """
+
+  LOGGER.info('Validating %s...', outputPath.name)
+
+  result = subprocess.run(
+    ['ignition-validate', str(outputPath)],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    check=False,
+  )
+
+  if result.returncode != 0:
+    LOGGER.error(
+      'Ignition validation failed for %s (exit code: %d): %s',
+      outputPath.name,
+      result.returncode,
+      result.stdout.strip(),
+    )
+
+    return False
+
+  LOGGER.info('Validation completed for %s.', outputPath.name)
+
+  return True
+
+
 def startHttp() -> subprocess.Popen[bytes] | None:
   """
   # Start HTTP
