@@ -345,6 +345,51 @@ def validateFile(outputPath: Path) -> bool:
   return True
 
 
+def processFile(sourcePath: Path) -> bool:
+  """
+  # Process File
+
+  Translate and validate an incoming Butane configuration,
+  retry failed conversions, and mark the source file with
+  its final processing status.
+
+  ## Properties
+
+  | Property   | Type | Description         |
+  |:-----------|:-----|:--------------------|
+  | sourcePath | Path | Source Butane file. |
+
+  """
+
+  outputPath = Path(Worker.OUTPUT_DIRECTORY) / sourcePath.with_suffix(Worker.OUTPUT_EXTENSION).name
+
+  # Attempt translation and validation.
+  for attempt in range(1, Worker.MAX_ATTEMPTS + 1):
+    LOGGER.info(
+      'Processing %s (attempt %d of %d)...', sourcePath.name, attempt, Worker.MAX_ATTEMPTS
+    )
+
+    if translateFile(sourcePath, outputPath) and validateFile(outputPath):
+      sourcePath.replace(sourcePath.with_suffix(Worker.PASS_EXTENSION))
+
+      LOGGER.info('Successfully processed %s.', sourcePath.name)
+
+      return True
+
+    # Remove failed output before retrying.
+    outputPath.unlink(missing_ok=True)
+
+    if attempt < Worker.MAX_ATTEMPTS:
+      LOGGER.warning('Retrying %s...', sourcePath.name)
+
+  # Mark the source as failed after exhausting all attempts.
+  sourcePath.replace(sourcePath.with_suffix(Worker.FAIL_EXTENSION))
+
+  LOGGER.error('Processing failed for %s after %d attempts.', sourcePath.name, Worker.MAX_ATTEMPTS)
+
+  return False
+
+
 def startHttp() -> subprocess.Popen[bytes] | None:
   """
   # Start HTTP
