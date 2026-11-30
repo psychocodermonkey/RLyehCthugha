@@ -46,7 +46,41 @@ The container uses two separate storage directories:
 
 Both directories should be backed by persistent container storage.
 
-The Samba service accesses the upload directory using the container's `cthugha` service account. When using bind mounts, ensure appropriate ownership, permissions, and SELinux labeling where applicable.
+The container automatically initializes ownership and permissions for both storage directories during startup using its `cthugha` service account.
+
+When using bind mounts, these ownership and permission changes also apply to the corresponding host directories. Existing directory contents are not recursively modified.
+
+The container runtime must permit these changes. Appropriate SELinux labeling is required where applicable and is configured by the included Compose file.
+
+## Build and Deployment
+
+Clone the repository and execute the following commands from the project directory.
+
+Create the persistent storage directories:
+
+```bash
+mkdir -p data/upload data/output
+```
+
+**Docker:**
+
+```bash
+docker compose up -d --build
+```
+
+**Podman:**
+
+```bash
+sudo podman compose up -d --build
+```
+
+The included `compose.yaml` builds the container image locally, configures persistent storage, maps the required network ports, and establishes a restart policy.
+
+Storage directory ownership and permissions are automatically initialized during container startup. Manual ownership changes are not required for standard rootful deployments.
+
+The Compose configuration may be modified to accommodate existing infrastructure, alternative storage locations, or custom host port mappings.
+
+When deploying through a container management platform such as Portainer, the image may be built separately and referenced by the deployment stack.
 
 ## Usage
 

@@ -27,4 +27,7 @@ WORKDIR /app
 COPY app/cthugha.py /app/cthugha.py
 
 # Application entry point
-ENTRYPOINT ["python3", "/app/cthugha.py"]
+COPY entrypoint.sh /app/entrypoint.sh
+RUN chmod 0755 /app/entrypoint.sh
+
+ENTRYPOINT ["/app/entrypoint.sh"]
