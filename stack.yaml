@@ -1,0 +1,13 @@
+# Stack file for Portainer import
+services:
+  cthugha:
+    image: rlyehcthugha:local
+    container_name: cthugha
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "445:445/tcp"
+      - "8080:8080/tcp"
+    volumes:
+      - /srv/cthugha/data/upload:/upload:Z
+      - /srv/cthugha/data/output:/output:Z

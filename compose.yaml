@@ -1,0 +1,14 @@
+services:
+  cthugha:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: rlyehcthugha:local
+    container_name: cthugha
+    restart: unless-stopped
+    ports:
+      - "445:445/tcp"
+      - "8080:8080/tcp"
+    volumes:
+      - ./data/upload:/upload:Z
+      - ./data/output:/output:Z
