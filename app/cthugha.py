@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-'''
+"""
  Program: RLyehCthugha
     Name: A.D.            File: cthugha.py
     Date: 27 Nov 2026
    Notes:
 
 ........1.........2.........3.........4.........5.........6.........7.........8.........9.........0.........1.........2.........3..
-'''
+"""
 
 import logging
 import signal
@@ -14,7 +14,7 @@ import subprocess
 from enum import IntEnum
 from pathlib import Path
 from types import FrameType
-from threading import Event
+from threading import Event, Thread
 
 
 # Application globals.
@@ -77,6 +77,7 @@ def main() -> ExitCode:
 
   sambaProcess: subprocess.Popen[bytes] | None = None
   httpProcess: subprocess.Popen[bytes] | None = None
+  workerThread: Thread | None = None
   exitCode = ExitCode.SUCCESS
 
   try:
@@ -91,6 +92,12 @@ def main() -> ExitCode:
 
     if httpProcess is None:
       return ExitCode.HTTP_STARTUP
+
+    # Start conversion worker.
+    workerThread = startWorker()
+
+    if workerThread is None:
+      return ExitCode.WORKER_STARTUP
 
     # Monitor service health and wait for application shutdown.
     # KNOWN RISK: If a signal arrives while wait() holds the event's internal
@@ -112,6 +119,13 @@ def main() -> ExitCode:
         exitCode = ExitCode.HTTP_TERMINATED
         break
 
+      if not workerThread.is_alive():
+        if not SHUTDOWN_EVENT.is_set():
+          LOGGER.error('Conversion worker terminated unexpectedly.')
+          exitCode = ExitCode.WORKER_TERMINATED
+
+        break
+
   except Exception:
     LOGGER.exception('Unhandled application failure.')
     exitCode = ExitCode.FAILURE
@@ -119,6 +133,18 @@ def main() -> ExitCode:
   finally:
     # Perform application cleanup.
     LOGGER.info('Shutting down RLyehCthugha...')
+
+    SHUTDOWN_EVENT.set()
+
+    if workerThread is not None:
+      try:
+        stopWorker(workerThread)
+
+      except Exception:
+        LOGGER.exception('Failed to stop conversion worker.')
+
+        if exitCode == ExitCode.SUCCESS:
+          exitCode = ExitCode.FAILURE
 
     if httpProcess is not None:
       try:
@@ -198,6 +224,30 @@ def stopSamba(sambaProcess: subprocess.Popen[bytes]) -> None:
   LOGGER.info('Samba stopped.')
 
 
+def cleanupMetadataFiles() -> None:
+  """
+  # Cleanup Metadata Files
+
+  Remove macOS filesystem metadata files from the
+  upload directory.
+  """
+
+  uploadDirectory = Path(Worker.UPLOAD_DIRECTORY)
+
+  for filePath in uploadDirectory.iterdir():
+    if filePath.is_symlink() or not filePath.is_file():
+      continue
+
+    if filePath.name.startswith('._') or filePath.name == '.DS_Store':
+      try:
+        filePath.unlink()
+        LOGGER.info('Removed metadata file %s.', filePath.name)
+      except FileNotFoundError:
+        continue
+      except OSError:
+        LOGGER.warning('Failed to remove metadata file %s.', filePath.name, exc_info=True)
+
+
 def discoverFiles() -> list[Path]:
   """
   # Discover Files
@@ -213,6 +263,7 @@ def discoverFiles() -> list[Path]:
     for filePath in uploadDirectory.iterdir()
     if filePath.suffix == Worker.SOURCE_EXTENSION
     and not filePath.is_symlink()
+    and not filePath.name.startswith('._')
     and filePath.is_file()
   )
 
@@ -388,6 +439,85 @@ def processFile(sourcePath: Path) -> bool:
   LOGGER.error('Processing failed for %s after %d attempts.', sourcePath.name, Worker.MAX_ATTEMPTS)
 
   return False
+
+
+def startWorker() -> Thread | None:
+  """
+  # Start Worker
+
+  Launch the conversion worker as a managed background thread.
+  """
+
+  LOGGER.info('Starting conversion worker...')
+
+  try:
+    workerThread = Thread(target=runWorker, name='cthugha-worker', daemon=False)
+
+    workerThread.start()
+
+  except RuntimeError:
+    LOGGER.exception('Failed to start conversion worker.')
+    return None
+
+  LOGGER.info('Conversion worker thread launched.')
+
+  return workerThread
+
+
+def runWorker() -> None:
+  """
+  # Run Worker
+
+  Continuously discover, monitor, and process incoming Butane
+  configuration files until application shutdown is requested.
+  """
+
+  LOGGER.info('Conversion worker started.')
+
+  while not SHUTDOWN_EVENT.is_set():
+    # Remove macOS filesystem metadata files.
+    cleanupMetadataFiles()
+
+    # Discover and process incoming files.
+    for sourcePath in discoverFiles():
+      if SHUTDOWN_EVENT.is_set():
+        break
+
+      if not isFileStable(sourcePath):
+        continue
+
+      if SHUTDOWN_EVENT.is_set():
+        break
+
+      processFile(sourcePath)
+
+    # Wait before scanning for additional files.
+    SHUTDOWN_EVENT.wait(Worker.SCAN_INTERVAL)
+
+  LOGGER.info('Conversion worker stopped.')
+
+
+def stopWorker(workerThread: Thread) -> None:
+  """
+  # Stop Worker
+
+  Signal the conversion worker to stop and wait for any
+  active file processing to complete.
+
+  ## Properties
+
+  | Property     | Type   | Description               |
+  |:-------------|:-------|:--------------------------|
+  | workerThread | Thread | Conversion worker thread. |
+
+  """
+
+  LOGGER.info('Stopping conversion worker...')
+
+  SHUTDOWN_EVENT.set()
+  workerThread.join()
+
+  LOGGER.info('Conversion worker thread joined.')
 
 
 def startHttp() -> subprocess.Popen[bytes] | None:
