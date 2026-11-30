@@ -248,6 +248,40 @@ def cleanupMetadataFiles() -> None:
         LOGGER.warning('Failed to remove metadata file %s.', filePath.name, exc_info=True)
 
 
+def cleanupOrphanedOutputs() -> None:
+  """
+  # Cleanup Orphaned Outputs
+
+  Remove generated Ignition configurations that no
+  longer have a corresponding successful Butane source
+  file in the upload directory.
+  """
+  uploadDirectory = Path(Worker.UPLOAD_DIRECTORY)
+  outputDirectory = Path(Worker.OUTPUT_DIRECTORY)
+
+  for filePath in outputDirectory.iterdir():
+    if filePath.is_symlink() or not filePath.is_file():
+      continue
+
+    if filePath.suffix != Worker.OUTPUT_EXTENSION:
+      continue
+
+    sourcePath = uploadDirectory / filePath.with_suffix(Worker.PASS_EXTENSION).name
+
+    if sourcePath.is_file() and not sourcePath.is_symlink():
+      continue
+
+    try:
+      filePath.unlink()
+      LOGGER.info('Removed orphaned output %s.', filePath.name)
+
+    except FileNotFoundError:
+      continue
+
+    except OSError:
+      LOGGER.warning('Failed to remove orphaned output %s.', filePath.name, exc_info=True)
+
+
 def discoverFiles() -> list[Path]:
   """
   # Discover Files
@@ -477,6 +511,9 @@ def runWorker() -> None:
   while not SHUTDOWN_EVENT.is_set():
     # Remove macOS filesystem metadata files.
     cleanupMetadataFiles()
+
+    # Remove orphaned Ignition configurations.
+    cleanupOrphanedOutputs()
 
     # Discover and process incoming files.
     for sourcePath in discoverFiles():

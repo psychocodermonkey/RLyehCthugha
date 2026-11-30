@@ -8,207 +8,154 @@ A Project R'Lyeh utility | [rlyeh.dev](https://rlyeh.dev)
 
 RLyehCthugha is a lightweight, self-contained, containerized service designed to simplify the preparation and distribution of Ignition configuration files for Fedora CoreOS and other Ignition-compatible operating systems.
 
-The service eliminates the need to manually execute Butane, transfer generated Ignition files to a web server, or maintain a dedicated virtual machine for configuration hosting.
+Users upload Butane configuration files to a Samba share. RLyehCthugha automatically detects, translates, validates, and publishes the resulting Ignition configurations through an HTTP endpoint.
 
-Users simply upload a Butane configuration file to a Samba share. RLyehCthugha automatically detects, processes, and publishes the resulting Ignition configuration through an HTTP endpoint.
+The service eliminates the need to manually execute Butane, transfer generated configurations to a web server, or maintain dedicated infrastructure for configuration hosting.
 
-The service is designed to be independent of the infrastructure it provisions and contains no machine-specific configuration templates, credentials, or provisioning instructions.
+RLyehCthugha is built on Fedora Minimal, uses the Python standard library, and is designed for deployment through Docker or Podman.
 
-By **"designed"** what we really mean is, "if all goes well this is what the project will accomplish".
+## Security Notice
 
-**Security Note:** Butane and Ignition configurations may contain sensitive provisioning information. The HTTP service is intended for use within trusted networks and does not provide authentication by default. Administrators are responsible for restricting access and preventing unintended public exposure.
+**This service is intended for use within trusted networks and should not be directly exposed to the public internet.**
 
-## Project Objectives
+Both the Samba upload share and HTTP publishing service provide anonymous access. Authentication, authorization, and HTTPS termination are not implemented within the application.
 
-- Automate Butane-to-Ignition conversion.
-- Provide a simple network-accessible configuration upload mechanism.
-- Automatically publish generated Ignition configurations over HTTP.
-- Retain original source configurations and indicate their processing status.
-- Support deployment through both Docker and Podman.
-- Minimize resource consumption and external dependencies.
-- Provide persistent configuration storage independent of the container lifecycle.
-- Remain portable and independent of any specific hosting infrastructure.
+Butane and Ignition configurations may contain sensitive provisioning information. Administrators are responsible for restricting access through appropriate network segmentation, firewall policies, or external access controls.
 
-## Architecture
+## Network Configuration
 
-RLyehCthugha is designed as a single, self-contained OCI-compatible container image containing the following components:
+The container exposes the following TCP ports:
 
-| Component          | Responsibility                                 |
-| ------------------ | ---------------------------------------------- |
-| Debian Trixie Slim | Base container operating system                |
-| Python 3.13        | Application logic and service coordination     |
-| Samba              | Network-accessible configuration upload share  |
-| Butane             | Configuration validation and conversion        |
-| HTTP Server        | Distribution of generated Ignition files       |
+| Port | Protocol | Purpose |
+| --- | --- | --- |
+| 445 | SMB | Configuration upload |
+| 8080 | HTTP | Ignition configuration publishing |
 
-Python application functionality will rely exclusively on the Python standard library. No third-party Python packages are required.
+Host ports may be mapped independently of container ports. Mapping SMB to the standard TCP port 445 is recommended for native client compatibility.
 
-The container will support independently mapped host ports, allowing deployment alongside existing containerized services without requiring a dedicated IP address or virtual machine.
-
-## Processing Workflow
-
-### 1. Configuration Upload
-
-Users upload Butane configuration files to the Samba upload share.
-
-Only files with the `.bu` extension are eligible for automatic processing.
-
-Example:
-
-`server.bu`
-
-The upload directory is persistent and retains source configurations following processing.
-
-### 2. File Detection
-
-The application scans the upload directory every 15 seconds for eligible Butane configuration files.
-
-Filesystem polling is intentionally used instead of filesystem notification libraries or open-file monitoring mechanisms to minimize complexity and external dependencies.
-
-### 3. File Stability Verification
-
-Before processing a detected file, the application verifies that the file has stopped changing.
-
-The following attributes are monitored:
-
-- File size
-- Last modification timestamp
-
-Three consecutive identical readings, separated by two-second intervals, are required before processing begins.
-
-If either attribute changes, the stability counter is reset.
-
-This provides a practical safeguard against processing incomplete network uploads without introducing complex filesystem monitoring or locking mechanisms.
-
-File stability is treated as a practical heuristic rather than an absolute guarantee that the uploading client has closed the file.
-
-### 4. Butane Conversion
-
-Once a file is considered stable, the application invokes Butane to validate and convert the source configuration into an Ignition configuration.
-
-Generated output is initially written to a temporary file.
-
-Successful conversion requires both a successful Butane exit status and valid generated output.
-
-The completed Ignition configuration is then atomically published to the persistent output directory.
-
-### 5. Processing Results
-
-The original Butane configuration is retained and renamed according to the processing result.
-
-| Extension | Status     | Description                             |
-| --------- | ---------- | --------------------------------------- |
-| `.bu`     | Pending    | Awaiting automatic processing           |
-| `.PASS`   | Successful | Successfully converted and published    |
-| `.FAILED` | Failed     | Conversion unsuccessful after one retry |
-| `.ign`    | Published  | Generated Ignition configuration        |
-
-#### Successful Conversion
-
-A successful conversion produces the corresponding `.ign` file in the output directory and renames the original `.bu` file to `.PASS`.
-
-Example:
-
-- Upload: `server.bu`
-- Retained source: `server.PASS`
-- Published configuration: `server.ign`
-
-The `.PASS` extension indicates successful conversion and publication. It does not indicate that the generated configuration has been successfully applied to a target system.
-
-#### Failed Conversion
-
-If the initial conversion attempt fails, the application retries the conversion once.
-
-If the second attempt also fails, the original source file is renamed to `.FAILED` and retained in the upload directory.
-
-Example:
-
-- Upload: `server.bu`
-- Retained source: `server.FAILED`
-- Published configuration: No new output
-
-Conversion errors will be recorded in the application logs.
-
-Previously published Ignition configurations remain unchanged when a subsequent conversion fails.
-
-### 6. File Replacement and Retention
-
-Existing `.PASS`, `.FAILED`, and `.ign` files may be overwritten by subsequent processing results with matching filenames.
-
-Historical versions are not automatically retained.
-
-The application ignores `.PASS` and `.FAILED` files during directory scans. The source file extension serves as the processing state, eliminating the need for a database or separate processing registry.
-
-A previously processed configuration may be submitted again by restoring its `.bu` extension or uploading a replacement file.
-
-Successful and failed source configurations are retained independently.
-
-### 7. Ignition Publication
-
-Successfully generated Ignition configurations are made available through the container's HTTP service.
-
-Example:
-
-`https://butane.example.com/server.ign`
-
-Published configurations remain available indefinitely unless manually removed or replaced by a subsequent successful conversion.
-
-HTTPS termination and FQDN routing may be provided by an external reverse proxy.
+Binding TCP port 445 may require a rootful container runtime.
 
 ## Persistent Storage
 
-The service uses two logically separate persistent storage locations.
+The container uses two separate storage directories:
 
-| Directory | Purpose                                                        |
-| --------- | -------------------------------------------------------------- |
+| Directory | Purpose |
+| --- | --- |
 | `/upload` | Incoming Butane configurations and retained processing results |
-| `/output` | Published Ignition configurations                              |
+| `/output` | Generated Ignition configurations |
 
-The upload directory is exposed through Samba.
+Both directories should be backed by persistent container storage.
 
-The output directory is exposed through the HTTP service.
+The Samba service accesses the upload directory using the container's `cthugha` service account. When using bind mounts, ensure appropriate ownership, permissions, and SELinux labeling where applicable.
 
-Separating these directories prevents source configurations and failed conversion results from being unintentionally published through the HTTP endpoint.
+## Usage
 
-Both directories will be backed by persistent container storage to preserve their contents across container restarts, replacements, and image updates.
+Connect to the Samba share using the hostname or IP address of the container host.
 
-## Design Principles
+**Windows:**
 
-RLyehCthugha intentionally favors simplicity over unnecessary infrastructure and application complexity.
+```text
+\\container-host\upload
+```
 
-The following design decisions have been established:
+**macOS and Linux:**
 
-- A single, self-contained container image.
-- Debian Trixie Slim as the base image.
-- Python standard library functionality only.
-- Periodic directory polling rather than event-driven filesystem monitoring.
-- File size and modification timestamp stability verification.
-- A single retry following conversion failure.
-- Extension-based processing state.
-- Atomic publication of generated configurations.
-- Persistent storage for source and generated configurations.
-- No database or external processing queue.
-- No dedicated virtual machine or container IP address requirement.
-- No automatic historical configuration versioning.
-- No infrastructure-specific configuration embedded in the image.
+```text
+smb://container-host/upload
+```
+
+Connect anonymously or as Guest.
+
+Some Windows installations restrict anonymous SMB access through client security policies. Administrators should evaluate these restrictions before modifying system-wide SMB security settings.
+
+Upload a valid Butane configuration with the `.bu` extension.
+
+The application automatically processes the configuration and makes the generated Ignition file available through HTTP.
+
+```text
+http://container-host:8080/server.ign
+```
+
+The HTTP endpoint also provides a directory listing of generated configurations.
+
+## Processing Behavior
+
+The application scans the upload directory following a 15-second polling interval.
+
+Before processing a configuration, file size and modification timestamps are monitored to establish file stability. Three consecutive identical readings, separated by two-second intervals, are required.
+
+Configurations are translated using Butane in strict mode and independently validated using `ignition-validate`.
+
+Unsuccessful processing attempts are retried once.
+
+The original source configuration is retained and renamed according to the processing result.
+
+| Extension | Description |
+| --- | --- |
+| `.bu` | Awaiting or undergoing processing |
+| `.PASS` | Successfully translated and validated |
+| `.FAILED` | Processing unsuccessful after one retry |
+| `.ign` | Generated Ignition configuration |
+
+For example, uploading `server.bu` results in `server.PASS` and a published `server.ign` following successful processing.
+
+### File Replacement and Retention
+
+Existing files with matching filenames may be overwritten. Historical versions are not automatically retained.
+
+If processing fails, the corresponding Ignition output is removed, including any previously published configuration with the same filename.
+
+Successful and failed source configurations are retained independently. Always verify the result of the current submission before retrieving its generated configuration.
+
+Ignition output is written directly to the destination file. Wait for successful processing before using the generated configuration.
+
+Published Ignition configurations are retained as long as their corresponding `.PASS` files exist. Deleting a `.PASS` file through the Samba share automatically removes its corresponding `.ign` file during the next cleanup cycle.
+
+Previously processed configurations may be resubmitted by restoring their `.bu` extension. The existing Ignition configuration is removed and regenerated through the normal translation and validation process.
+
+All routine configuration management can be performed through the Samba upload share without requiring direct access to the output directory.
+
+## Reverse Proxy Configuration
+
+The HTTP publishing service may be placed behind an external reverse proxy to provide HTTPS termination and hostname-based routing.
+
+Example:
+
+```text
+https://butane.example.com/server.ign
+```
+
+Configure the reverse proxy to forward requests to the container host's mapped HTTP port.
+
+| Setting | Example |
+| --- | --- |
+| Hostname | `butane.example.com` |
+| Upstream protocol | HTTP |
+| Upstream host | Container host IP or hostname |
+| Upstream port | Mapped HTTP port |
+| TLS termination | Reverse proxy |
+
+DNS configuration, TLS certificates, authentication, and access policies are managed externally.
+
+The Samba service is accessed separately and does not require HTTP reverse proxy configuration.
+
+Ensure any externally implemented authentication or access restrictions are compatible with the intended provisioning environment.
+
+## Service Management
+
+RLyehCthugha manages and supervises the Samba service, HTTP service, and background conversion worker.
+
+Unexpected termination of a required service causes the application to shut down with a nonzero exit code, allowing the container runtime to recover through its configured restart policy.
+
+Individual configuration processing failures do not terminate the application.
+
+Application activity, processing results, and diagnostic information are available through standard container logs.
 
 ## Project Status
 
-**Early Development**
+**Version 0.1.0 | Active Development**
 
-The initial repository structure, development environment, project architecture, and processing behavior have been established.
-
-The following implementation details remain outstanding:
-
-- Container image definition and dependency installation.
-- Butane version selection and installation method.
-- Container process management and service initialization.
-- Samba authentication and configuration.
-- Python application implementation.
-- HTTP service implementation.
-- Persistent volume and port configuration.
-- Container build and deployment testing.
-- Automated image builds and distribution.
+Core application functionality has been implemented and functionally tested using Podman. Deployment configuration and final integration testing are ongoing.
 
 ## AI Usage
 
